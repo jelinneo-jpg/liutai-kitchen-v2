@@ -1529,6 +1529,15 @@ body.ingredient-scroll-lock{
       📥「导入资料」会先清除目前数据库里的这三类资料，再用备份文件恢复。导入前会再次要求确认。
     </div>
 
+    <button
+      class="save-recipe"
+      type="button"
+      onclick="exportAllRecipesExcel()">
+      📚 食谱备份
+    </button>
+
+    <br><br>
+
     <div id="lastExportTime" class="notice" style="background:#fff8e8;">
       上次导出备份：尚未导出
     </div>
@@ -5737,6 +5746,148 @@ async function removeOrder(id) {
 /* =====================================================
    导出 / 导入资料
 ===================================================== */
+
+/* =====================================================
+   📚 一键导出全部食谱 Excel（每个食谱一个 Sheet）
+===================================================== */
+
+async function loadXLSXLibrary() {
+  if (window.XLSX) return window.XLSX;
+
+  if (window._liutaiXLSXLoading) {
+    await window._liutaiXLSXLoading;
+    if (window.XLSX) return window.XLSX;
+    throw new Error("Excel 导出组件加载失败，请检查网络后重试。");
+  }
+
+  window._liutaiXLSXLoading = new Promise(function(resolve, reject) {
+    const script = document.createElement("script");
+    script.src = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
+    script.onload = resolve;
+    script.onerror = function() {
+      reject(new Error("无法载入 Excel 导出组件，请检查网络后重试。"));
+    };
+    document.head.appendChild(script);
+  });
+
+  await window._liutaiXLSXLoading;
+  if (!window.XLSX) throw new Error("Excel 导出组件载入失败，请稍后重试。");
+  return window.XLSX;
+}
+
+function makeUniqueExcelSheetName(rawName, usedNames) {
+  let base = String(rawName || "未命名食谱")
+    .replace(/[\\\\/?*\\[\\]:]/g, " ")
+    .trim()
+    .replace(/^'+|'+$/g, "")
+    .slice(0, 31);
+
+  if (!base) base = "未命名食谱";
+
+  let name = base;
+  let number = 2;
+
+  while (usedNames.has(name.toLowerCase())) {
+    const suffix = "_" + number++;
+    name = base.slice(0, 31 - suffix.length) + suffix;
+  }
+
+  usedNames.add(name.toLowerCase());
+  return name;
+}
+
+async function exportAllRecipesExcel() {
+  const button = document.querySelector('#backup button[onclick="exportAllRecipesExcel()"]');
+
+  try {
+    if (button) {
+      button.disabled = true;
+      button.textContent = "正在准备食谱 Excel……";
+      button.style.opacity = "0.7";
+    }
+
+    // 直接从 Supabase 重新读取完整食谱，不依赖当前筛选结果或页面缓存。
+    const recipesToExport = await getAllKitchenTableData("family_recipes");
+
+    if (!Array.isArray(recipesToExport) || recipesToExport.length === 0) {
+      alert("目前没有食谱可以备份。");
+      return;
+    }
+
+    const XLSX = await loadXLSXLibrary();
+    const workbook = XLSX.utils.book_new();
+    const usedNames = new Set();
+
+    recipesToExport.forEach(function(recipe) {
+      const ingredients = parseIngredients(recipe);
+      const instructions = parseInstructions(recipe);
+
+      const rows = [
+        ["食谱名称", recipe.name || ""],
+        ["分类", recipe.category || ""],
+        [],
+        ["材料", "分量", "材料分类"]
+      ];
+
+      if (ingredients.length) {
+        ingredients.forEach(function(item) {
+          rows.push([
+            item && item.name ? item.name : "",
+            item && item.amount ? item.amount : "",
+            item && item.category ? item.category : "其他"
+          ]);
+        });
+      } else {
+        rows.push(["（没有填写材料）", "", ""]);
+      }
+
+      rows.push([]);
+      rows.push(["做法步骤"]);
+
+      if (instructions.length) {
+        instructions.forEach(function(step, index) {
+          rows.push(["步骤 " + (index + 1), String(step || "")]);
+        });
+      } else {
+        rows.push(["（没有填写做法）", ""]);
+      }
+
+      rows.push([]);
+      rows.push(["食谱 Link", recipe.recipe_link || ""]);
+
+      const sheet = XLSX.utils.aoa_to_sheet(rows);
+      sheet["!cols"] = [
+        { wch: 24 },
+        { wch: 42 },
+        { wch: 16 }
+      ];
+
+      const sheetName = makeUniqueExcelSheetName(recipe.name, usedNames);
+      XLSX.utils.book_append_sheet(workbook, sheet, sheetName);
+    });
+
+    const now = new Date();
+    const dateText = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Singapore",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).format(now);
+
+    XLSX.writeFile(workbook, "刘太厨房食谱备份_" + dateText + ".xlsx");
+
+    alert("食谱备份成功 ❤️\\n\\n共导出 " + recipesToExport.length + " 道食谱，每道食谱各自一个 Sheet。");
+  } catch (error) {
+    alert("食谱备份失败 😢\\n\\n" + (error && error.message ? error.message : error));
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = "📚 食谱备份";
+      button.style.opacity = "";
+    }
+  }
+}
+
 
 async function getAllKitchenTableData(tableName) {
 
